@@ -326,9 +326,9 @@ static unsigned char *get_buffer(struct ul_fileeq *eq)
 			((_d)->nblocks ? (_d)->nblocks - 1 : 0)
 
 #define get_cached_offset(_e, _d) \
-			((_d)->nblocks == 0 ? 0 : \
-				sizeof((_d)->intro) \
-				+ (get_cached_nblocks(_d) * (_e)->readsiz))
+			((_d)->nblocks == 0 ? (off_t) 0 : \
+				(off_t) (sizeof((_d)->intro) \
+				+ ((uint64_t) get_cached_nblocks(_d) * (_e)->readsiz)))
 
 
 static int get_fd(struct ul_fileeq *eq, struct ul_fileeq_data *data, off_t *off)
