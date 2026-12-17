@@ -1,0 +1,9 @@
+requested: sha1
+Method:                   sha256
+a links: 3
+requested: crc32
+Method:                   sha256
+a links: 3
+requested: crc32c
+Method:                   sha256
+a links: 3

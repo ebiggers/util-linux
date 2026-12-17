@@ -152,5 +152,132 @@ else
 fi
 ts_finalize_subtest
 
+create_methoddir()
+{
+	MDIR="$TS_OUTDIR/methoddir"
+	rm -rf "$MDIR"
+	mkdir -p "$MDIR"
+
+	# 2-file equal bucket (68 KiB, spans multiple 64 KiB capped memcmp blocks)
+	dd if=/dev/zero bs=1024 count=68 2>/dev/null | tr '\0' 'A' > "$MDIR"/pair-a
+	cp -p "$MDIR"/pair-a "$MDIR"/pair-b
+
+	# 2-file unequal bucket (70 KiB, differs past the 64 KiB capped memcmp block)
+	dd if=/dev/zero bs=1024 count=70 2>/dev/null | tr '\0' 'B' > "$MDIR"/pair-diff-a
+	cp -p "$MDIR"/pair-diff-a "$MDIR"/pair-diff-b
+	printf 'Z' | dd of="$MDIR"/pair-diff-b bs=1 seek=70000 count=1 conv=notrunc 2>/dev/null
+
+	# 4-file bucket (200 KiB, spans multiple 96 KiB blocks and >64 KiB scratch buffer)
+	dd if=/dev/zero bs=1024 count=200 2>/dev/null | tr '\0' 'C' > "$MDIR"/multi-a1
+	cp -p "$MDIR"/multi-a1 "$MDIR"/multi-a2
+	cp -p "$MDIR"/multi-a1 "$MDIR"/multi-b
+	cp -p "$MDIR"/multi-a1 "$MDIR"/multi-c
+	# Differ in 2nd 64 KiB chunk of block 0, and in final partial block 2
+	printf 'X' | dd of="$MDIR"/multi-b bs=1 seek=70000 count=1 conv=notrunc 2>/dev/null
+	printf 'Y' | dd of="$MDIR"/multi-c bs=1 seek=200000 count=1 conv=notrunc 2>/dev/null
+}
+
+show_methoddir()
+{
+	local f
+	for f in pair-a pair-b pair-diff-a pair-diff-b multi-a1 multi-a2 multi-b multi-c; do
+		echo "$f links: $(stat -c %h "$MDIR/$f")"
+	done
+	test "$(stat -c %i "$MDIR/pair-a")" = "$(stat -c %i "$MDIR/pair-b")" && echo "pair: same"
+	test "$(stat -c %i "$MDIR/multi-a1")" = "$(stat -c %i "$MDIR/multi-a2")" && echo "multi: same"
+}
+
+ts_init_subtest "method-sha256"
+create_methoddir
+{
+	$TS_CMD_HARDLINK --content --method sha256 --io-size 96K "$MDIR" | grep '^Method:'
+	show_methoddir
+} >> "$TS_OUTPUT" 2>> "$TS_ERRLOG"
+rm -rf "$MDIR"
+ts_finalize_subtest
+
+ts_init_subtest "method-memcmp"
+create_methoddir
+{
+	$TS_CMD_HARDLINK --content --method memcmp --io-size 32K "$MDIR" | grep '^Method:'
+	show_methoddir
+} >> "$TS_OUTPUT" 2>> "$TS_ERRLOG"
+rm -rf "$MDIR"
+ts_finalize_subtest
+
+ts_init_subtest "method-small"
+MDIR="$TS_OUTDIR/methoddir"
+rm -rf "$MDIR"
+mkdir -p "$MDIR"
+# 3-file small bucket (<= 32-byte intro). Inline-data filesystems (e.g., btrfs)
+# may report st_blocks == 0 for tiny files, which hardlink skips.
+printf '0123456789abcdef' > "$MDIR"/probe
+if [ "$(stat -c %b "$MDIR"/probe)" -eq 0 ]; then
+	rm -rf "$MDIR"
+	ts_skip "inline small files (st_blocks == 0)"
+else
+	for m in sha256 memcmp; do
+		rm -rf "$MDIR"
+		mkdir -p "$MDIR"
+		printf '0123456789abcdef' > "$MDIR"/small-a1
+		cp -p "$MDIR"/small-a1 "$MDIR"/small-a2
+		printf '0123456789abcdeZ' > "$MDIR"/small-b
+		{
+			$TS_CMD_HARDLINK --content --method "$m" "$MDIR" | grep '^Method:'
+			for f in small-a1 small-a2 small-b; do
+				echo "$f links: $(stat -c %h "$MDIR/$f")"
+			done
+			test "$(stat -c %i "$MDIR/small-a1")" = "$(stat -c %i "$MDIR/small-a2")" && echo "small: same"
+		} >> "$TS_OUTPUT" 2>> "$TS_ERRLOG"
+	done
+	rm -rf "$MDIR"
+fi
+ts_finalize_subtest
+
+ts_init_subtest "method-cache-enlarge"
+MDIR="$TS_OUTDIR/methoddir"
+rm -rf "$MDIR"
+mkdir -p "$MDIR"
+# 10 files of 200 KiB with --cache-size 640 forces block enlargement across the
+# bucket. Explicit decreasing timestamps ensure the distinct files (f1..f7) are
+# visited before the identical files (f8..f10) so per-bucket sizing is tested.
+dd if=/dev/zero bs=1024 count=200 2>/dev/null | tr '\0' 'D' > "$MDIR"/f8
+cp -p "$MDIR"/f8 "$MDIR"/f9
+cp -p "$MDIR"/f8 "$MDIR"/f10
+for i in 1 2 3 4 5 6 7; do
+	cp -p "$MDIR"/f8 "$MDIR"/f"$i"
+	printf '%s' "$i" | dd of="$MDIR"/f"$i" bs=1 seek=10240 count=1 conv=notrunc 2>/dev/null
+done
+for i in 1 2 3 4 5 6 7 8 9 10; do
+	touch -d "@$((1700000110 - i * 10))" "$MDIR"/f"$i"
+done
+{
+	$TS_CMD_HARDLINK --content --method sha256 --io-size 32K --cache-size 640 "$MDIR" | grep '^Method:'
+	for i in 1 2 3 4 5 6 7 8 9 10; do
+		echo "f$i links: $(stat -c %h "$MDIR/f$i")"
+	done
+	test "$(stat -c %i "$MDIR/f8")" = "$(stat -c %i "$MDIR/f9")" &&
+	test "$(stat -c %i "$MDIR/f8")" = "$(stat -c %i "$MDIR/f10")" && echo "f8-f10: same"
+} >> "$TS_OUTPUT" 2>> "$TS_ERRLOG"
+rm -rf "$MDIR"
+ts_finalize_subtest
+
+ts_init_subtest "method-fallback"
+for m in sha1 crc32 crc32c; do
+	MDIR="$TS_OUTDIR/methoddir"
+	rm -rf "$MDIR"
+	mkdir -p "$MDIR"
+	dd if=/dev/zero bs=1024 count=4 2>/dev/null | tr '\0' 'E' > "$MDIR"/a
+	cp -p "$MDIR"/a "$MDIR"/b
+	cp -p "$MDIR"/a "$MDIR"/c
+	{
+		echo "requested: $m"
+		$TS_CMD_HARDLINK --content --method "$m" "$MDIR" | grep '^Method:'
+		echo "a links: $(stat -c %h "$MDIR/a")"
+	} >> "$TS_OUTPUT" 2>> "$TS_ERRLOG"
+	rm -rf "$MDIR"
+done
+ts_finalize_subtest
+
 rm -rf "$SRCDIR"
 ts_finalize

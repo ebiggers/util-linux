@@ -1,0 +1,11 @@
+Method:                   memcmp
+pair-a links: 2
+pair-b links: 2
+pair-diff-a links: 1
+pair-diff-b links: 1
+multi-a1 links: 2
+multi-a2 links: 2
+multi-b links: 1
+multi-c links: 1
+pair: same
+multi: same
