@@ -85,6 +85,8 @@ static int reflinks_skip;
 #endif
 
 static struct ul_fileeq fileeq;
+static struct ul_fileeq fileeq_memcmp;
+static bool method_is_memcmp;
 
 /**
  * struct file - Information about a file
@@ -1113,7 +1115,8 @@ static void visitor(const void *nodep, const VISIT which, const int depth)
 	struct file *master = *(struct file **)nodep;
 	struct file *begin = master;
 	struct file *other;
-	size_t nnodes;
+	struct ul_fileeq *feq;
+	size_t nnodes, readsiz;
 
 	(void)depth;
 
@@ -1127,12 +1130,33 @@ static void visitor(const void *nodep, const VISIT which, const int depth)
 		goto cleanup;
 
 	/*
+	 * Digest caching only saves I/O when at least three files share a size.
+	 * For a 2-file bucket, use memcmp directly to avoid hashing overhead.
+	 */
+	if (method_is_memcmp) {
+		feq = &fileeq;
+		readsiz = opts.io_size ? opts.io_size : 8 * 1024;
+	} else if (nnodes == 2) {
+		feq = &fileeq_memcmp;
+		/*
+		 * Cap the memcmp buffer size so the default 1 MiB or a large
+		 * --io-size tuned for streaming SHA-256 blocks does not
+		 * allocate oversized memcmp buffers.
+		 */
+		readsiz = opts.io_size ? min(opts.io_size, (size_t) (64 * 1024))
+				       : 64 * 1024;
+	} else {
+		feq = &fileeq;
+		readsiz = opts.io_size ? opts.io_size : 1024 * 1024;
+	}
+
+	/*
 	 * Configure block sizing once for the entire size bucket so every file
 	 * in the bucket caches block digests at the same offset boundaries and
 	 * allocates its digest array for the same blocksmax.
 	 */
-	if (!ul_fileeq_set_size(&fileeq, begin->st.st_size,
-				opts.io_size, opts.cache_size / nnodes)) {
+	if (!ul_fileeq_set_size(feq, begin->st.st_size,
+				readsiz, opts.cache_size / nnodes)) {
 		jlog(VERBOSE2,
 		     printf(_("Skipped (memory constraints) %s"),
 			    begin->links->path));
@@ -1186,7 +1210,7 @@ static void visitor(const void *nodep, const VISIT which, const int depth)
 				ul_fileeq_data_set_file(&other->data, other->links->path);
 
 			/* compare files */
-			eq = ul_fileeq(&fileeq, &master->data, &other->data);
+			eq = ul_fileeq(feq, &master->data, &other->data);
 
 			/* reduce number of open files, keep only master open */
 			ul_fileeq_data_close_file(&other->data);
@@ -1536,12 +1560,11 @@ int main(int argc, char *argv[])
 	if (rc < 0)
 		errx(EXIT_FAILURE, _("failed to initialize files comparer"));
 
-	/* default I/O size */
-	if (!opts.io_size) {
-		if (strcmp(opts.method, "memcmp") == 0)
-			opts.io_size = 8*1024;
-		else
-			opts.io_size = 1024*1024;
+	method_is_memcmp = (strcmp(opts.method, "memcmp") == 0);
+	if (!method_is_memcmp) {
+		rc = ul_fileeq_init(&fileeq_memcmp, "memcmp");
+		if (rc < 0)
+			errx(EXIT_FAILURE, _("failed to initialize files comparer"));
 	}
 
 	stats.started = TRUE;
@@ -1580,5 +1603,7 @@ int main(int argc, char *argv[])
 	twalk(files, visitor);
 
 	ul_fileeq_deinit(&fileeq);
+	if (!method_is_memcmp)
+		ul_fileeq_deinit(&fileeq_memcmp);
 	return 0;
 }
