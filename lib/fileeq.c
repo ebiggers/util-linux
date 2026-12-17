@@ -579,12 +579,12 @@ int main(int argc, char *argv[])
 
 
 	rc = ul_fileeq_init(&eq, method);
-	if (rc != 0 && strcmp(method, "memcmp") != 0) {
-		method = "memcmp";
+	if (rc != 0 && strcmp(method, "sha256") != 0) {
+		method = "sha256";
 		rc = ul_fileeq_init(&eq, method);
 	}
 	if (rc < 0)
-		err(EXIT_FAILURE, "failed to initialize files comparior");
+		errx(EXIT_FAILURE, "failed to initialize files comparer");
 
 	ul_fileeq_data_set_file(&a, file_a);
 	ul_fileeq_data_set_file(&b, file_b);

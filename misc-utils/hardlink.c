@@ -1527,14 +1527,14 @@ int main(int argc, char *argv[])
 	gettime_monotonic(&stats.start_time);
 
 	rc = ul_fileeq_init(&fileeq, opts.method);
-	if (rc != 0 && strcmp(opts.method, "memcmp") != 0) {
-		jlog(INFO, printf(_("cannot initialize %s method, use 'memcmp' fallback"),
+	if (rc != 0 && strcmp(opts.method, "sha256") != 0) {
+		jlog(INFO, printf(_("cannot initialize %s method, use 'sha256' fallback"),
 					opts.method));
-		opts.method = "memcmp";
+		opts.method = "sha256";
 		rc = ul_fileeq_init(&fileeq, opts.method);
 	}
 	if (rc < 0)
-		err(EXIT_FAILURE, _("failed to initialize files comparer"));
+		errx(EXIT_FAILURE, _("failed to initialize files comparer"));
 
 	/* default I/O size */
 	if (!opts.io_size) {
