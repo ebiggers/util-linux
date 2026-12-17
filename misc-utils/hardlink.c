@@ -85,6 +85,8 @@ static int reflinks_skip;
 #endif
 
 static struct ul_fileeq fileeq;
+static struct ul_fileeq fileeq_memcmp;
+static bool method_is_memcmp;
 
 /**
  * struct file - Information about a file
@@ -206,11 +208,7 @@ static struct options {
 	size_t cache_size;
 } opts = {
 	/* default setting */
-#ifdef USE_FILEEQ_CRYPTOAPI
 	.method = "sha256",
-#else
-	.method = "memcmp",
-#endif
 	.respect_mode = TRUE,
 	.respect_owner = TRUE,
 	.respect_time = TRUE,
@@ -1117,33 +1115,60 @@ static void visitor(const void *nodep, const VISIT which, const int depth)
 	struct file *master = *(struct file **)nodep;
 	struct file *begin = master;
 	struct file *other;
+	struct ul_fileeq *feq;
+	size_t nnodes, readsiz;
 
 	(void)depth;
 
 	if (which != leaf && which != endorder)
 		return;
 
-	for (; master != NULL; master = master->next) {
-		size_t nnodes, memsiz;
+	handle_interrupt();
+
+	nnodes = count_nodes(begin);
+	if (nnodes < 2)
+		goto cleanup;
+
+	/*
+	 * Digest caching only saves I/O when at least three files share a size.
+	 * For a 2-file bucket, use memcmp directly to avoid hashing overhead.
+	 */
+	if (method_is_memcmp) {
+		feq = &fileeq;
+		readsiz = opts.io_size ? opts.io_size : 8 * 1024;
+	} else if (nnodes == 2) {
+		feq = &fileeq_memcmp;
+		/*
+		 * Cap the memcmp buffer size so the default 1 MiB or a large
+		 * --io-size tuned for streaming SHA-256 blocks does not
+		 * allocate oversized memcmp buffers.
+		 */
+		readsiz = opts.io_size ? min(opts.io_size, (size_t) (64 * 1024))
+				       : 64 * 1024;
+	} else {
+		feq = &fileeq;
+		readsiz = opts.io_size ? opts.io_size : 1024 * 1024;
+	}
+
+	/*
+	 * Configure block sizing once for the entire size bucket so every file
+	 * in the bucket caches block digests at the same offset boundaries and
+	 * allocates its digest array for the same blocksmax.
+	 */
+	if (!ul_fileeq_set_size(feq, begin->st.st_size,
+				readsiz, opts.cache_size / nnodes)) {
+		jlog(VERBOSE2,
+		     printf(_("Skipped (memory constraints) %s"),
+			    begin->links->path));
+		goto cleanup;
+	}
+
+	for (; master != NULL && master->next != NULL; master = master->next) {
 		int may_reflink = 0;
 
 		handle_interrupt();
 		if (master->links == NULL)
 			continue;
-
-		/* calculate per file max memory use */
-		nnodes = count_nodes(master);
-		if (!nnodes)
-			continue;
-
-		/* per-file cache size */
-		memsiz = opts.cache_size / nnodes;
-		/*                               st_size,            readsiz,      memsiz */
-		if (!ul_fileeq_set_size(&fileeq, master->st.st_size, opts.io_size, memsiz)) {
-			jlog(VERBOSE2,
-			     printf(_("Skipped (memory constraints) %s"), master->links->path));
-			continue;
-		}
 
 #ifdef USE_REFLINK
 		if (reflink_mode || reflinks_skip) {
@@ -1185,7 +1210,7 @@ static void visitor(const void *nodep, const VISIT which, const int depth)
 				ul_fileeq_data_set_file(&other->data, other->links->path);
 
 			/* compare files */
-			eq = ul_fileeq(&fileeq, &master->data, &other->data);
+			eq = ul_fileeq(feq, &master->data, &other->data);
 
 			/* reduce number of open files, keep only master open */
 			ul_fileeq_data_close_file(&other->data);
@@ -1209,6 +1234,7 @@ static void visitor(const void *nodep, const VISIT which, const int depth)
 		ul_fileeq_data_deinit(&master->data);
 	}
 
+cleanup:
 	/* final cleanup */
 	for (other = begin; other != NULL; other = other->next) {
 		if (opts.list_duplicates && other->st.st_nlink > 1)
@@ -1455,9 +1481,6 @@ static int parse_options(int argc, char *argv[])
 #ifdef USE_REFLINK
 				"reflink",
 #endif
-#ifdef USE_FILEEQ_CRYPTOAPI
-				"cryptoapi",
-#endif
 #ifdef USE_SKIP_SUBTREE
 				"ftw_skip_subtree",
 #endif
@@ -1528,21 +1551,20 @@ int main(int argc, char *argv[])
 	gettime_monotonic(&stats.start_time);
 
 	rc = ul_fileeq_init(&fileeq, opts.method);
-	if (rc != 0 && strcmp(opts.method, "memcmp") != 0) {
-		jlog(INFO, printf(_("cannot initialize %s method, use 'memcmp' fallback"),
+	if (rc != 0 && strcmp(opts.method, "sha256") != 0) {
+		jlog(INFO, printf(_("cannot initialize %s method, use 'sha256' fallback"),
 					opts.method));
-		opts.method = "memcmp";
+		opts.method = "sha256";
 		rc = ul_fileeq_init(&fileeq, opts.method);
 	}
 	if (rc < 0)
-		err(EXIT_FAILURE, _("failed to initialize files comparer"));
+		errx(EXIT_FAILURE, _("failed to initialize files comparer"));
 
-	/* default I/O size */
-	if (!opts.io_size) {
-		if (strcmp(opts.method, "memcmp") == 0)
-			opts.io_size = 8*1024;
-		else
-			opts.io_size = 1024*1024;
+	method_is_memcmp = (strcmp(opts.method, "memcmp") == 0);
+	if (!method_is_memcmp) {
+		rc = ul_fileeq_init(&fileeq_memcmp, "memcmp");
+		if (rc < 0)
+			errx(EXIT_FAILURE, _("failed to initialize files comparer"));
 	}
 
 	stats.started = TRUE;
@@ -1581,5 +1603,7 @@ int main(int argc, char *argv[])
 	twalk(files, visitor);
 
 	ul_fileeq_deinit(&fileeq);
+	if (!method_is_memcmp)
+		ul_fileeq_deinit(&fileeq_memcmp);
 	return 0;
 }

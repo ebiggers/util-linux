@@ -118,7 +118,6 @@ headers = '''
         linux/fs.h
         linux/fiemap.h
         linux/gsmmux.h
-        linux/if_alg.h
         linux/lp.h
         linux/kcmp.h
         linux/net_namespace.h
@@ -4442,6 +4441,16 @@ exe = executable(
   'test_sha1',
   'tests/helpers/test_sha1.c',
   sha1_c,
+  include_directories : includes,
+  build_by_default: program_tests)
+if not is_disabler(exe)
+  exes += exe
+endif
+
+exe = executable(
+  'test_sha256',
+  'tests/helpers/test_sha256.c',
+  sha256_c,
   include_directories : includes,
   build_by_default: program_tests)
 if not is_disabler(exe)
