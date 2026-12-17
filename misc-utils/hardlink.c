@@ -1117,33 +1117,38 @@ static void visitor(const void *nodep, const VISIT which, const int depth)
 	struct file *master = *(struct file **)nodep;
 	struct file *begin = master;
 	struct file *other;
+	size_t nnodes;
 
 	(void)depth;
 
 	if (which != leaf && which != endorder)
 		return;
 
-	for (; master != NULL; master = master->next) {
-		size_t nnodes, memsiz;
+	handle_interrupt();
+
+	nnodes = count_nodes(begin);
+	if (nnodes < 2)
+		goto cleanup;
+
+	/*
+	 * Configure block sizing once for the entire size bucket so every file
+	 * in the bucket caches block digests at the same offset boundaries and
+	 * allocates its digest array for the same blocksmax.
+	 */
+	if (!ul_fileeq_set_size(&fileeq, begin->st.st_size,
+				opts.io_size, opts.cache_size / nnodes)) {
+		jlog(VERBOSE2,
+		     printf(_("Skipped (memory constraints) %s"),
+			    begin->links->path));
+		goto cleanup;
+	}
+
+	for (; master != NULL && master->next != NULL; master = master->next) {
 		int may_reflink = 0;
 
 		handle_interrupt();
 		if (master->links == NULL)
 			continue;
-
-		/* calculate per file max memory use */
-		nnodes = count_nodes(master);
-		if (!nnodes)
-			continue;
-
-		/* per-file cache size */
-		memsiz = opts.cache_size / nnodes;
-		/*                               st_size,            readsiz,      memsiz */
-		if (!ul_fileeq_set_size(&fileeq, master->st.st_size, opts.io_size, memsiz)) {
-			jlog(VERBOSE2,
-			     printf(_("Skipped (memory constraints) %s"), master->links->path));
-			continue;
-		}
 
 #ifdef USE_REFLINK
 		if (reflink_mode || reflinks_skip) {
@@ -1209,6 +1214,7 @@ static void visitor(const void *nodep, const VISIT which, const int depth)
 		ul_fileeq_data_deinit(&master->data);
 	}
 
+cleanup:
 	/* final cleanup */
 	for (other = begin; other != NULL; other = other->next) {
 		if (opts.list_duplicates && other->st.st_nlink > 1)
