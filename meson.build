@@ -4449,6 +4449,16 @@ if not is_disabler(exe)
 endif
 
 exe = executable(
+  'test_sha256',
+  'tests/helpers/test_sha256.c',
+  sha256_c,
+  include_directories : includes,
+  build_by_default: program_tests)
+if not is_disabler(exe)
+  exes += exe
+endif
+
+exe = executable(
   'test_pathnames',
   'tests/helpers/test_pathnames.c',
   include_directories : includes,
