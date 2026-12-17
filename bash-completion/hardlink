@@ -34,7 +34,7 @@ _hardlink_module()
 			return 0
 			;;
 		'-y'|'--method')
-			COMPREPLY=( $(compgen -W "sha256 sha1 crc32c memcmp" -- $cur) )
+			COMPREPLY=( $(compgen -W "sha256 memcmp" -- $cur) )
 			return 0
 			;;
 		'--reflink')
