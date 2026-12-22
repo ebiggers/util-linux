@@ -84,7 +84,16 @@ static int reflink_mode = REFLINK_NEVER;
 static int reflinks_skip;
 #endif
 
-static struct ul_fileeq fileeq;
+/* Default --io-size for direct byte comparison and for SHA-256 hashing */
+#define HDL_IO_SIZE_MEMCMP	(64 * 1024)
+#define HDL_IO_SIZE_SHA256	(1024 * 1024)
+
+/* Largest block that the sha256 method compares directly; see visitor() */
+#define HDL_IO_SIZE_MEMCMP_MAX	(1024 * 1024)
+
+static struct ul_fileeq fileeq_memcmp;
+static struct ul_fileeq fileeq_sha256;	/* initialized only if use_sha256 */
+static bool use_sha256;
 
 /**
  * struct file - Information about a file
@@ -206,11 +215,7 @@ static struct options {
 	size_t cache_size;
 } opts = {
 	/* default setting */
-#ifdef USE_FILEEQ_CRYPTOAPI
 	.method = "sha256",
-#else
-	.method = "memcmp",
-#endif
 	.respect_mode = TRUE,
 	.respect_owner = TRUE,
 	.respect_time = TRUE,
@@ -1117,33 +1122,53 @@ static void visitor(const void *nodep, const VISIT which, const int depth)
 	struct file *master = *(struct file **)nodep;
 	struct file *begin = master;
 	struct file *other;
+	struct ul_fileeq *feq;
+	size_t nnodes, readsiz;
 
 	(void)depth;
 
 	if (which != leaf && which != endorder)
 		return;
 
-	for (; master != NULL; master = master->next) {
-		size_t nnodes, memsiz;
+	handle_interrupt();
+
+	nnodes = count_nodes(begin);
+	if (nnodes < 2)
+		goto cleanup;
+
+	/*
+	 * Digest caching only saves I/O when at least three files share a size.
+	 * For a 2-file bucket, use memcmp directly to avoid hashing overhead.
+	 */
+	if (use_sha256 && nnodes > 2) {
+		feq = &fileeq_sha256;
+		readsiz = opts.io_size ? opts.io_size : HDL_IO_SIZE_SHA256;
+	} else {
+		feq = &fileeq_memcmp;
+		readsiz = opts.io_size ? opts.io_size : HDL_IO_SIZE_MEMCMP;
+		/*
+		 * Direct comparison reads whole blocks into memory, unlike
+		 * hashing.  Don't let an --io-size that was chosen for hashing
+		 * inflate the buffers.
+		 */
+		if (use_sha256)
+			readsiz = min(readsiz, (size_t) HDL_IO_SIZE_MEMCMP_MAX);
+	}
+
+	/*
+	 * Configure block sizing once for the entire size bucket so every file
+	 * in the bucket caches block digests at the same offset boundaries and
+	 * allocates its digest array for the same blocksmax.
+	 */
+	ul_fileeq_set_size(feq, begin->st.st_size, readsiz,
+			   opts.cache_size / nnodes);
+
+	for (; master != NULL && master->next != NULL; master = master->next) {
 		int may_reflink = 0;
 
 		handle_interrupt();
 		if (master->links == NULL)
 			continue;
-
-		/* calculate per file max memory use */
-		nnodes = count_nodes(master);
-		if (!nnodes)
-			continue;
-
-		/* per-file cache size */
-		memsiz = opts.cache_size / nnodes;
-		/*                               st_size,            readsiz,      memsiz */
-		if (!ul_fileeq_set_size(&fileeq, master->st.st_size, opts.io_size, memsiz)) {
-			jlog(VERBOSE2,
-			     printf(_("Skipped (memory constraints) %s"), master->links->path));
-			continue;
-		}
 
 #ifdef USE_REFLINK
 		if (reflink_mode || reflinks_skip) {
@@ -1185,7 +1210,7 @@ static void visitor(const void *nodep, const VISIT which, const int depth)
 				ul_fileeq_data_set_file(&other->data, other->links->path);
 
 			/* compare files */
-			eq = ul_fileeq(&fileeq, &master->data, &other->data);
+			eq = ul_fileeq(feq, &master->data, &other->data);
 
 			/* reduce number of open files, keep only master open */
 			ul_fileeq_data_close_file(&other->data);
@@ -1209,6 +1234,7 @@ static void visitor(const void *nodep, const VISIT which, const int depth)
 		ul_fileeq_data_deinit(&master->data);
 	}
 
+cleanup:
 	/* final cleanup */
 	for (other = begin; other != NULL; other = other->next) {
 		if (opts.list_duplicates && other->st.st_nlink > 1)
@@ -1236,8 +1262,7 @@ static void __attribute__((__noreturn__)) usage(void)
 
 	fputs(USAGE_OPTIONS, out);
 	fputs(_(" -c, --content              compare only file contents, same as -pot\n"), out);
-	fputs(_(" -b, --io-size <size>       I/O buffer size for file reading\n"
-		"                              (speedup, using more RAM)\n"), out);
+	fputs(_(" -b, --io-size <size>       block size for file content comparison\n"), out);
 	fputs(_(" -d, --respect-dir          directory names have to be identical\n"), out);
 	fputs(_(" -f, --respect-name         filenames have to be identical\n"), out);
 	fputs(_(" -F, --prioritize-trees     files found in the earliest specified top-level\n"
@@ -1455,9 +1480,6 @@ static int parse_options(int argc, char *argv[])
 #ifdef USE_REFLINK
 				"reflink",
 #endif
-#ifdef USE_FILEEQ_CRYPTOAPI
-				"cryptoapi",
-#endif
 #ifdef USE_SKIP_SUBTREE
 				"ftw_skip_subtree",
 #endif
@@ -1502,7 +1524,6 @@ static void sighandler(int i)
 int main(int argc, char *argv[])
 {
 	struct sigaction sa;
-	int rc;
 	int ftw_flags;
 
 	sa.sa_handler = sighandler;
@@ -1527,23 +1548,18 @@ int main(int argc, char *argv[])
 
 	gettime_monotonic(&stats.start_time);
 
-	rc = ul_fileeq_init(&fileeq, opts.method);
-	if (rc != 0 && strcmp(opts.method, "memcmp") != 0) {
-		jlog(INFO, printf(_("cannot initialize %s method, use 'memcmp' fallback"),
-					opts.method));
-		opts.method = "memcmp";
-		rc = ul_fileeq_init(&fileeq, opts.method);
+	use_sha256 = (strcmp(opts.method, "memcmp") != 0);
+	if (use_sha256 && ul_fileeq_init(&fileeq_sha256, opts.method) != 0) {
+		warnx(_("unsupported method '%s', using 'sha256' instead"),
+		      opts.method);
+		opts.method = "sha256";
+		if (ul_fileeq_init(&fileeq_sha256, opts.method) != 0)
+			errx(EXIT_FAILURE,
+			     _("failed to initialize files comparer"));
 	}
-	if (rc < 0)
-		err(EXIT_FAILURE, _("failed to initialize files comparer"));
-
-	/* default I/O size */
-	if (!opts.io_size) {
-		if (strcmp(opts.method, "memcmp") == 0)
-			opts.io_size = 8*1024;
-		else
-			opts.io_size = 1024*1024;
-	}
+	/* Every method can compare files directly; see visitor(). */
+	if (ul_fileeq_init(&fileeq_memcmp, "memcmp") != 0)
+		errx(EXIT_FAILURE, _("failed to initialize files comparer"));
 
 	stats.started = TRUE;
 
@@ -1580,6 +1596,8 @@ int main(int argc, char *argv[])
 
 	twalk(files, visitor);
 
-	ul_fileeq_deinit(&fileeq);
+	ul_fileeq_deinit(&fileeq_memcmp);
+	if (use_sha256)
+		ul_fileeq_deinit(&fileeq_sha256);
 	return 0;
 }

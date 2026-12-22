@@ -19,7 +19,6 @@ lib_common_sources = '''
 	mbsedit.c
 	pidutils.c
 	pwdutils.c
-	sha256.c
 	signames.c
 	timeutils.c
 	ttyutils.c
@@ -31,6 +30,7 @@ idcache_c = files('idcache.c')
 randutils_c = files('randutils.c')
 md5_c = files('md5.c')
 sha1_c = files('sha1.c')
+sha256_c = files('sha256.c')
 strutils_c = files('strutils.c')
 strv_c = files('strv.c')
 pager_c = files('pager.c')
@@ -39,6 +39,7 @@ lib_common_sources += [idcache_c,
                        randutils_c,
                        md5_c,
                        sha1_c,
+                       sha256_c,
                        strutils_c,
                        strv_c]
 

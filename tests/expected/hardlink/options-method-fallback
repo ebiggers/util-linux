@@ -1,0 +1,12 @@
+unsupported method 'sha1', using 'sha256' instead
+Method:                   sha256
+a links: 3
+unsupported method 'crc32', using 'sha256' instead
+Method:                   sha256
+a links: 3
+unsupported method 'crc32c', using 'sha256' instead
+Method:                   sha256
+a links: 3
+unsupported method 'bogus', using 'sha256' instead
+Method:                   sha256
+a links: 3

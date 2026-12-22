@@ -249,8 +249,9 @@ test_configs_SOURCES = lib/configs.c
 test_configs_CFLAGS = $(AM_CFLAGS) -DTEST_PROGRAM_CONFIGS
 test_configs_LDADD = $(LDADD) libcommon.la
 
-test_fileeq_SOURCES = lib/debug.c lib/fileeq.c
+test_fileeq_SOURCES = lib/fileeq.c
 test_fileeq_CFLAGS = $(AM_CFLAGS) -DTEST_PROGRAM_FILEEQ
+test_fileeq_LDADD = $(LDADD) libcommon.la
 
 test_fileutils_SOURCES = lib/fileutils.c
 test_fileutils_CFLAGS = $(AM_CFLAGS) -DTEST_PROGRAM_FILEUTILS
