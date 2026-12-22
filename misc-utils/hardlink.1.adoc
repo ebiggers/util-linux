@@ -48,8 +48,11 @@ Consider only file content, not attributes, when determining whether two files a
 The block size used when comparing file contents.
 The _size_ argument may be followed by the multiplicative suffixes KiB, MiB,
 etc.  The "iB" is optional, e.g., "K" has the same meaning as "KiB". The
-default is 8KiB for the *memcmp* method and 1MiB for the *sha256* method.
-For the *sha256* method, the block size may be increased to limit digest
+default is 64KiB for direct byte comparison and 1MiB for SHA-256 hashing.
+Direct byte comparison is used by the *memcmp* method. It is also used by the
+*sha256* method when only two files have the same size. In that case the block
+size is limited to 1MiB, since direct comparison reads whole blocks into
+memory. For SHA-256 hashing, the block size may be increased to limit digest
 cache usage (see *--cache-size*).
 
 *-d*, *--respect-dir*::
@@ -140,8 +143,10 @@ Only try to link files with the same extended attributes.
 
 *-y*, *--method* _name_::
 Set the file content comparison method. The currently supported methods are
-*sha256* and *memcmp*. The default is *sha256*. Unsupported method names
-print a warning and fall back to *sha256*.
+*sha256* and *memcmp*. The default is *sha256*. When only two files have the
+same size, *sha256* automatically uses direct byte comparison since cached
+digests cannot be reused. Unsupported method names print a warning and fall
+back to *sha256*.
 
 *-z*, *--zero*::
 Separate lines with a NUL byte instead of a newline (for *-l*).
