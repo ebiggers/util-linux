@@ -95,8 +95,8 @@ Link and compare files even if their mode is different. Results may be slightly 
 Quiet mode, don't print anything.
 
 *-r*, *--cache-size* _size_::
-The size of the cache for content checksums. All non-memcmp methods calculate checksum for each
-file content block (see *--io-size*), these checksums are cached for the next comparison. The
+The size of the cache for content digests. The *sha256* method calculates a digest for each
+file content block (see *--io-size*) and caches it for subsequent comparisons. The
 size is important for large files or a large sets of files of the same size. The default is
 10MiB.
 
@@ -142,8 +142,8 @@ Only try to link files with the same extended attributes.
 
 *-y*, *--method* _name_::
 Set the file content comparison method. The currently supported methods are
-*sha256*, *sha1*, *crc32c*, and *memcmp*. The default is *sha256*, or *memcmp* if the
-Linux Crypto API is not available. The methods based on checksums are implemented in
+*sha256* and *memcmp*. The default is *sha256*, or *memcmp* if the
+Linux Crypto API is not available. The *sha256* method is implemented in
 a zero-copy way, which means that file contents are not copied to userspace and all
 calculation is done in the kernel.
 

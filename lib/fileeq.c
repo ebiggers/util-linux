@@ -71,9 +71,7 @@ static void ul_fileeq_init_debug(void)
 
 enum {
 	UL_FILEEQ_MEMCMP,
-	UL_FILEEQ_SHA1,
-	UL_FILEEQ_SHA256,
-	UL_FILEEQ_CRC32
+	UL_FILEEQ_SHA256
 };
 
 struct ul_fileeq_method {
@@ -88,18 +86,9 @@ static const struct ul_fileeq_method ul_eq_methods[] = {
 		.id = UL_FILEEQ_MEMCMP, .name = "memcmp"
 	},
 #ifdef USE_FILEEQ_CRYPTOAPI
-	[UL_FILEEQ_SHA1] = {
-		.id = UL_FILEEQ_SHA1, .name = "sha1",
-		.digsiz = 20, .kname = "sha1"
-	},
 	[UL_FILEEQ_SHA256] = {
 		.id = UL_FILEEQ_SHA256, .name = "sha256",
 		.digsiz = 32, .kname = "sha256"
-	},
-
-	[UL_FILEEQ_CRC32] = {
-		.id = UL_FILEEQ_CRC32, .name = "crc32",
-		.digsiz = 4, .kname = "crc32c"
 	}
 #endif
 };
@@ -573,7 +562,7 @@ int main(int argc, char *argv[])
 {
 	struct ul_fileeq eq;
 	struct ul_fileeq_data a, b, c;
-	const char *method = "sha1";
+	const char *method = "sha256";
 	static const struct option longopts[] = {
 		{ "method", required_argument, NULL, 'm' },
 		{ "help", no_argument, NULL, 'h' },
@@ -590,7 +579,7 @@ int main(int argc, char *argv[])
 			break;
 		case 'h':
 			printf("usage: %s [options] <file> <file>\n"
-				" -m, --method <memcmp|sha1|crc32>    compare method\n",
+				" -m, --method <memcmp|sha256>       compare method\n",
 				program_invocation_short_name);
 			return EXIT_FAILURE;
 		}
