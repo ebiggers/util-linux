@@ -118,7 +118,6 @@ headers = '''
         linux/fs.h
         linux/fiemap.h
         linux/gsmmux.h
-        linux/if_alg.h
         linux/lp.h
         linux/kcmp.h
         linux/net_namespace.h

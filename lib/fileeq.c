@@ -20,9 +20,8 @@
  *  * memcmp method: always read data to userspace, nothing is cached, directly
  *  compare file contents; fast for small sets of small files.
  *
- *  * Linux crypto API: zero-copy method based on sendfile(), data blocks are
- *  sent to the kernel hash functions (sha1, ...), and only hash digest is read
- *  and cached in userspace. Fast for large set of (large) files.
+ *  * sha256 method: read data blocks in chunks, compute SHA-256 digests in
+ *  userspace, and cache only the digests. Fast for large sets of (large) files.
  *
  *
  * No copyright is claimed.  This code is in the public domain; do with
@@ -37,24 +36,18 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-/* Linux crypto */
-#ifdef HAVE_LINUX_IF_ALG_H
-# include <sys/socket.h>
-# include <linux/if_alg.h>
-# include <sys/param.h>
-# include <sys/sendfile.h>
-#endif
-
 #include "c.h"
 #include "all-io.h"
 #include "fileeq.h"
+#include "sha256.h"
 #include "debug.h"
+
+#define UL_FILEEQ_HASH_BUFSIZ	(64 * 1024)
 
 static UL_DEBUG_DEFINE_MASK(ulfileeq);
 UL_DEBUG_DEFINE_MASKNAMES(ulfileeq) = UL_DEBUG_EMPTY_MASKNAMES;
 
 #define ULFILEEQ_DEBUG_INIT	(1 << 1)
-#define ULFILEEQ_DEBUG_CRYPTO	(1 << 2)
 #define ULFILEEQ_DEBUG_DATA	(1 << 3)
 #define ULFILEEQ_DEBUG_EQ	(1 << 4)
 
@@ -76,69 +69,17 @@ enum {
 
 struct ul_fileeq_method {
 	const char *name;	/* name used by applications */
-	const char *kname;	/* name used by kernel crypto */
 	int id;
-	short digsiz;
 };
 
 static const struct ul_fileeq_method ul_eq_methods[] = {
 	[UL_FILEEQ_MEMCMP] = {
 		.id = UL_FILEEQ_MEMCMP, .name = "memcmp"
 	},
-#ifdef USE_FILEEQ_CRYPTOAPI
 	[UL_FILEEQ_SHA256] = {
-		.id = UL_FILEEQ_SHA256, .name = "sha256",
-		.digsiz = 32, .kname = "sha256"
+		.id = UL_FILEEQ_SHA256, .name = "sha256"
 	}
-#endif
 };
-
-#ifdef USE_FILEEQ_CRYPTOAPI
-static void deinit_crypto_api(struct ul_fileeq *eq)
-{
-	if (!eq)
-		return;
-
-	DBG_OBJ(CRYPTO, eq, ul_debug("deinit"));
-
-	if (eq->fd_cip >= 0)
-		close(eq->fd_cip);
-	if (eq->fd_api >= 0)
-		close(eq->fd_api);
-
-	eq->fd_cip = eq->fd_api = -1;
-
-}
-
-static int init_crypto_api(struct ul_fileeq *eq)
-{
-	struct sockaddr_alg sa = {
-		.salg_family = AF_ALG,
-		.salg_type   = "hash",
-	};
-
-	assert(eq->method);
-	assert(eq->method->kname);
-	assert(eq->fd_api == -1);
-	assert(eq->fd_cip == -1);
-
-	DBG_OBJ(CRYPTO, eq, ul_debug("init [%s]", eq->method->kname));
-
-	assert(sizeof(sa.salg_name) > strlen(eq->method->kname) + 1);
-	memcpy(&sa.salg_name, eq->method->kname, strlen(eq->method->kname) + 1);
-
-	if ((eq->fd_api = socket(AF_ALG, SOCK_SEQPACKET | SOCK_CLOEXEC, 0)) < 0)
-		goto fail;
-	if (bind(eq->fd_api, (struct sockaddr *) &sa, sizeof(sa)) != 0)
-		goto fail;
-	if ((eq->fd_cip = accept(eq->fd_api, NULL, 0)) < 0)
-		goto fail;
-	return 0;
-fail:
-	deinit_crypto_api(eq);
-	return -1;
-}
-#endif
 
 int ul_fileeq_init(struct ul_fileeq *eq, const char *method)
 {
@@ -148,8 +89,6 @@ int ul_fileeq_init(struct ul_fileeq *eq, const char *method)
 	DBG_OBJ(EQ, eq, ul_debug("init [%s]", method));
 
 	memset(eq, 0, sizeof(*eq));
-	eq->fd_api = -1;
-	eq->fd_cip = -1;
 
 	for (i = 0; i < ARRAY_SIZE(ul_eq_methods); i++) {
 		const struct ul_fileeq_method *m = &ul_eq_methods[i];
@@ -162,11 +101,6 @@ int ul_fileeq_init(struct ul_fileeq *eq, const char *method)
 
 	if (!eq->method)
 		return -1;
-#ifdef USE_FILEEQ_CRYPTOAPI
-	if (eq->method->id != UL_FILEEQ_MEMCMP
-	    && init_crypto_api(eq) != 0)
-		return -1;
-#endif
 	return 0;
 }
 
@@ -183,9 +117,8 @@ void ul_fileeq_deinit(struct ul_fileeq *eq)
 		return;
 
 	DBG_OBJ(EQ, eq, ul_debug("deinit"));
-#ifdef USE_FILEEQ_CRYPTOAPI
-	deinit_crypto_api(eq);
-#endif
+	free(eq->buf_hash);
+	eq->buf_hash = NULL;
 	reset_fileeq_bufs(eq);
 }
 
@@ -260,7 +193,7 @@ bool ul_fileeq_set_size(struct ul_fileeq *eq, int64_t st_size,
 		filesiz = (filesiz + readsiz) / readsiz * readsiz;
 		break;
 	default:
-		digsiz = eq->method->digsiz;
+		digsiz = UL_SHA256LENGTH;
 		if (readsiz < digsiz)
 			readsiz = digsiz;
 		/* align file size */
@@ -400,21 +333,20 @@ static ssize_t read_block(struct ul_fileeq *eq, struct ul_fileeq_data *data,
 	return rsz;
 }
 
-#ifdef USE_FILEEQ_CRYPTOAPI
 static ssize_t get_digest(struct ul_fileeq *eq, struct ul_fileeq_data *data,
 				uint64_t n, unsigned char **block)
 {
+	UL_SHA256_CTX ctx;
 	off_t off = 0;
-	ssize_t rsz;
-	size_t sz;
+	size_t remain;
 	int fd;
 
 	/* return already cached if available */
 	if (n < get_cached_nblocks(data)) {
 		DBG_OBJ(DATA, data, ul_debug(" digest cached"));
 		assert(data->blocks);
-		*block = data->blocks + (n * eq->method->digsiz);
-		return eq->method->digsiz;
+		*block = data->blocks + (n * UL_SHA256LENGTH);
+		return UL_SHA256LENGTH;
 	}
 
 	if (data->is_eof) {
@@ -425,6 +357,25 @@ static ssize_t get_digest(struct ul_fileeq *eq, struct ul_fileeq_data *data,
 	if (n >= eq->blocksmax)
 		return -EINVAL;
 
+	if (!data->blocks) {
+		DBG_OBJ(DATA, data, ul_debug("  alloc cache %" PRIu64,
+					     eq->blocksmax * UL_SHA256LENGTH));
+		data->blocks = malloc(eq->blocksmax * UL_SHA256LENGTH);
+		if (!data->blocks)
+			return -ENOMEM;
+	}
+
+	/*
+	 * Stream the block through a fixed-size scratch buffer.  eq->readsiz
+	 * can be enlarged well past 1 MiB to stay within the digest cache
+	 * budget, so avoid allocating a buffer of size eq->readsiz.
+	 */
+	if (!eq->buf_hash) {
+		eq->buf_hash = malloc(UL_FILEEQ_HASH_BUFSIZ);
+		if (!eq->buf_hash)
+			return -ENOMEM;
+	}
+
 	/* read new block */
 	fd = get_fd(eq, data, &off);
 	if (fd < 0)
@@ -432,37 +383,42 @@ static ssize_t get_digest(struct ul_fileeq *eq, struct ul_fileeq_data *data,
 
 	DBG_OBJ(DATA, data, ul_debug(" read digest off=%ju", (uintmax_t) off));
 
-	sz = eq->method->digsiz;
+	ul_SHA256Init(&ctx);
+	remain = eq->readsiz;
+	while (remain > 0) {
+		size_t to_read = min(remain, (size_t) UL_FILEEQ_HASH_BUFSIZ);
+		ssize_t rsz;
 
-	if (!data->blocks) {
-		DBG_OBJ(DATA, data, ul_debug("  alloc cache %" PRIu64, eq->blocksmax * sz));
-		data->blocks = malloc(eq->blocksmax * sz);
-		if (!data->blocks)
-			return -ENOMEM;
+		rsz = read(fd, eq->buf_hash, to_read);
+		if (rsz < 0) {
+			if (errno == EINTR)
+				continue;
+			rsz = -errno;
+			/* The file position no longer matches the cache. */
+			ul_fileeq_data_close_file(data);
+			return rsz;
+		}
+		if (rsz == 0)
+			break;
+
+		ul_SHA256Update(&ctx, eq->buf_hash, (size_t) rsz);
+		remain -= (size_t) rsz;
 	}
+	off += eq->readsiz - remain;
 
-	rsz = sendfile(eq->fd_cip, data->fd, NULL, eq->readsiz);
-	DBG_OBJ(DATA, data, ul_debug("  sent %zd [%zu wanted] to cipher", rsz, eq->readsiz));
+	/* finalize block digest (note 1st block is data->intro) */
+	*block = data->blocks + (n * UL_SHA256LENGTH);
+	ul_SHA256Final(*block, &ctx);
 
-	if (rsz < 0)
-		return rsz;
-
-	off += rsz;
-
-	/* get block digest (note 1st block is data->intro) */
-	*block = data->blocks + (n * eq->method->digsiz);
-	rsz = ul_read_all(eq->fd_cip, (char *) *block, sz);
-
-	if (rsz > 0)
-		data->nblocks++;
-	if (rsz == 0 || (uint64_t) off >= eq->filesiz) {
+	data->nblocks++;
+	if ((uint64_t) off >= eq->filesiz) {
 		data->is_eof = 1;
 		ul_fileeq_data_close_file(data);
 	}
-	DBG_OBJ(DATA, data, ul_debug("  get %zdB digest", rsz));
-	return rsz;
+	DBG_OBJ(DATA, data, ul_debug("  hashed %zuB -> %dB digest",
+				     eq->readsiz - remain, UL_SHA256LENGTH));
+	return UL_SHA256LENGTH;
 }
-#endif
 
 static ssize_t get_intro(struct ul_fileeq *eq, struct ul_fileeq_data *data,
 				unsigned char **block)
@@ -496,14 +452,11 @@ static ssize_t get_cmp_data(struct ul_fileeq *eq, struct ul_fileeq_data *data,
 	switch (eq->method->id) {
 	case UL_FILEEQ_MEMCMP:
 		return read_block(eq, data, blockno, block);
+	case UL_FILEEQ_SHA256:
+		return get_digest(eq, data, blockno, block);
 	default:
-		break;
+		return -EINVAL;
 	}
-#ifdef USE_FILEEQ_CRYPTOAPI
-	return get_digest(eq, data, blockno, block);
-#else
-	return -1;
-#endif
 }
 
 #define CMP(a, b) ((a) > (b) ? 1 : ((a) < (b) ? -1 : 0))

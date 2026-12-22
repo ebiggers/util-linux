@@ -28,12 +28,11 @@ hardlink - link multiple copies of a file
 or copy-on-write clones, thus saving space.
 
 *hardlink* first creates a binary tree of file sizes and then compares
-the content of files that have the same size. There are two basic content
+the content of files that have the same size. There are two content
 comparison methods. The *memcmp* method directly reads data blocks from
-files and compares them. The other method is based on checksums (like SHA256);
-in this case for each data block a checksum is calculated by the Linux kernel
-crypto API, and this checksum is stored in userspace and used for file
-comparisons.
+files and compares them. The *sha256* method computes a SHA-256 digest
+for each data block in userspace, caches the digests, and compares them
+across files.
 
 For each file also an "intro" buffer (32 bytes) is cached. This buffer is used
 independently from the comparison method and requested cache-size and io-size.
@@ -46,13 +45,12 @@ are very often different from the beginning.
 Consider only file content, not attributes, when determining whether two files are equal. Same as *-pot*.
 
 *-b*, *--io-size* _size_::
-The size of the *read*(2) or *sendfile*(2) buffer used when comparing file contents.
+The block size used when comparing file contents.
 The _size_ argument may be followed by the multiplicative suffixes KiB, MiB,
 etc.  The "iB" is optional, e.g., "K" has the same meaning as "KiB". The
-default is 8KiB for memcmp method and 1MiB for the other methods. The only
-memcmp method uses process memory for the buffer, other methods use zero-copy
-way and I/O operation is done in the kernel. The size may be altered on the fly
-to fit a number of cached content checksums.
+default is 8KiB for the *memcmp* method and 1MiB for the *sha256* method.
+For the *sha256* method, the block size may be increased to limit digest
+cache usage (see *--cache-size*).
 
 *-d*, *--respect-dir*::
 Only try to link files with the same directory name. The top-level directory (as specified on the *hardlink* command line) is ignored. For example, *hardlink --respect-dir /foo /bar* will link _/foo/some/file_ with _/bar/some/file_, but not _/bar/other/file_. If combined with *--respect-name*, then entire paths (except the top-level directory) are compared.
@@ -95,10 +93,10 @@ Link and compare files even if their mode is different. Results may be slightly 
 Quiet mode, don't print anything.
 
 *-r*, *--cache-size* _size_::
-The size of the cache for content digests. The *sha256* method calculates a digest for each
-file content block (see *--io-size*) and caches it for subsequent comparisons. The
-size is important for large files or a large sets of files of the same size. The default is
-10MiB.
+The target size of the digest cache. The default is 10MiB. The *sha256*
+method caches one 32-byte digest per file content block for subsequent
+comparisons. The cache can exceed this target if it takes more space to
+store one digest per file of the same size.
 
 *--reflink*[**=**_when_]::
 Create copy-on-write clones (aka reflinks) rather than hardlinks. The reflinked files
@@ -142,10 +140,7 @@ Only try to link files with the same extended attributes.
 
 *-y*, *--method* _name_::
 Set the file content comparison method. The currently supported methods are
-*sha256* and *memcmp*. The default is *sha256*, or *memcmp* if the
-Linux Crypto API is not available. The *sha256* method is implemented in
-a zero-copy way, which means that file contents are not copied to userspace and all
-calculation is done in the kernel.
+*sha256* and *memcmp*. The default is *sha256*.
 
 *-z*, *--zero*::
 Separate lines with a NUL byte instead of a newline (for *-l*).

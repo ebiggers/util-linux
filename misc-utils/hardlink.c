@@ -206,11 +206,7 @@ static struct options {
 	size_t cache_size;
 } opts = {
 	/* default setting */
-#ifdef USE_FILEEQ_CRYPTOAPI
 	.method = "sha256",
-#else
-	.method = "memcmp",
-#endif
 	.respect_mode = TRUE,
 	.respect_owner = TRUE,
 	.respect_time = TRUE,
@@ -1242,8 +1238,7 @@ static void __attribute__((__noreturn__)) usage(void)
 
 	fputs(USAGE_OPTIONS, out);
 	fputs(_(" -c, --content              compare only file contents, same as -pot\n"), out);
-	fputs(_(" -b, --io-size <size>       I/O buffer size for file reading\n"
-		"                              (speedup, using more RAM)\n"), out);
+	fputs(_(" -b, --io-size <size>       block size for file content comparison\n"), out);
 	fputs(_(" -d, --respect-dir          directory names have to be identical\n"), out);
 	fputs(_(" -f, --respect-name         filenames have to be identical\n"), out);
 	fputs(_(" -F, --prioritize-trees     files found in the earliest specified top-level\n"
@@ -1460,9 +1455,6 @@ static int parse_options(int argc, char *argv[])
 			static const char *const features[] = {
 #ifdef USE_REFLINK
 				"reflink",
-#endif
-#ifdef USE_FILEEQ_CRYPTOAPI
-				"cryptoapi",
 #endif
 #ifdef USE_SKIP_SUBTREE
 				"ftw_skip_subtree",
