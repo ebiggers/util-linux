@@ -148,7 +148,6 @@ void ul_fileeq_data_deinit(struct ul_fileeq_data *data)
 	free(data->blocks);
 	data->blocks = NULL;
 	data->nblocks = 0;
-	data->maxblocks = 0;
 	data->is_eof = 0;
 	data->name = NULL;
 
@@ -170,60 +169,39 @@ void ul_fileeq_data_set_file(struct ul_fileeq_data *data, const char *name)
 	data->name = name;
 }
 
-bool ul_fileeq_set_size(struct ul_fileeq *eq, int64_t st_size,
+void ul_fileeq_set_size(struct ul_fileeq *eq, int64_t st_size,
 			size_t readsiz, size_t memsiz)
 {
-	uint64_t filesiz, nreads, maxdigs;
-	size_t digsiz;
+	uint64_t len;
 
 	assert(eq);
 	assert(st_size >= 0);
 	assert(readsiz);
 
-	filesiz = (uint64_t) st_size;
-
-	eq->filesiz = filesiz;
-
-	if (filesiz != 0 && readsiz > filesiz)
-		readsiz = filesiz;
-
-	switch (eq->method->id) {
-	case UL_FILEEQ_MEMCMP:
-		/* align file size */
-		filesiz = (filesiz + readsiz) / readsiz * readsiz;
-		break;
-	default:
-		digsiz = UL_SHA256LENGTH;
-		if (readsiz < digsiz)
-			readsiz = digsiz;
-		/* align file size */
-		filesiz = (filesiz + readsiz) / readsiz * readsiz;
-		/* calculate limits */
-		maxdigs = memsiz / digsiz;
-		if (maxdigs == 0)
-			maxdigs = 1;
-		else if (maxdigs > filesiz)
-			maxdigs = filesiz;
-		nreads = filesiz / readsiz;
-		/* enlarge readsize for large files */
-		if (nreads > maxdigs) {
-			uint64_t ceiling = filesiz + maxdigs - 1;
-			if (ceiling / maxdigs > SIZE_MAX)
-				return false;
-			readsiz = ceiling / maxdigs;
-		}
-		break;
-	}
-
+	eq->filesiz = st_size;
+	len = eq->filesiz - min(eq->filesiz, (uint64_t) UL_FILEEQ_INTROSIZ);
 	eq->readsiz = readsiz;
-	eq->blocksmax = (filesiz + readsiz - 1) / readsiz;
+	if (eq->method->id == UL_FILEEQ_MEMCMP) {
+		/* The byte count returned by ul_read_all() must fit in ssize_t. */
+		eq->readsiz = min(eq->readsiz, (uint64_t) SSIZE_MAX);
+	} else if (len) {
+		uint64_t maxdigs = max((size_t) 1, memsiz / UL_SHA256LENGTH);
 
-	DBG_OBJ(EQ, eq, ul_debug("set sizes: filesiz=%" PRIu64 ", blocksmax=%" PRIu64 ", readsiz=%zu",
+		eq->readsiz = max(eq->readsiz, (uint64_t) UL_SHA256LENGTH);
+		/*
+		 * Enlarge the blocks to fit the digest cache budget.  Blocks
+		 * are streamed, so they can exceed SIZE_MAX on 32-bit systems.
+		 */
+		eq->readsiz = max(eq->readsiz, 1 + (len - 1) / maxdigs);
+	}
+	if (len)
+		eq->readsiz = min(eq->readsiz, len);
+	eq->blocksmax = len ? 1 + (len - 1) / eq->readsiz : 0;
+
+	DBG_OBJ(EQ, eq, ul_debug("set sizes: filesiz=%" PRIu64 ", blocksmax=%" PRIu64 ", readsiz=%" PRIu64,
 				eq->filesiz, eq->blocksmax, eq->readsiz));
 
 	reset_fileeq_bufs(eq);
-
-	return true;
 }
 
 static unsigned char *get_buffer(struct ul_fileeq *eq)
@@ -250,7 +228,7 @@ static unsigned char *get_buffer(struct ul_fileeq *eq)
 #define get_cached_offset(_e, _d) \
 			((_d)->nblocks == 0 ? (off_t) 0 : \
 				(off_t) (sizeof((_d)->intro) \
-				+ ((uint64_t) get_cached_nblocks(_d) * (_e)->readsiz)))
+				+ (get_cached_nblocks(_d) * (_e)->readsiz)))
 
 
 static int get_fd(struct ul_fileeq *eq, struct ul_fileeq_data *data, off_t *off)
@@ -343,7 +321,7 @@ static ssize_t read_block(struct ul_fileeq *eq, struct ul_fileeq_data *data,
 	if (!*block)
 		return -ENOMEM;
 
-	len = min((uint64_t) eq->readsiz, eq->filesiz - (uint64_t) off);
+	len = min(eq->readsiz, eq->filesiz - (uint64_t) off);
 	rsz = ul_read_all(fd, (char *) *block, len);
 	if (rsz != (ssize_t) len) {
 		ul_fileeq_data_close_file(data);
@@ -386,9 +364,13 @@ static ssize_t get_digest(struct ul_fileeq *eq, struct ul_fileeq_data *data,
 		return -EINVAL;
 
 	if (!data->blocks) {
+		/*
+		 * ul_fileeq_set_size() limits blocksmax to the digest cache
+		 * budget, so the size of the digest array fits in size_t.
+		 */
 		DBG_OBJ(DATA, data, ul_debug("  alloc cache %" PRIu64,
 					     eq->blocksmax * UL_SHA256LENGTH));
-		data->blocks = malloc(eq->blocksmax * UL_SHA256LENGTH);
+		data->blocks = malloc((size_t) eq->blocksmax * UL_SHA256LENGTH);
 		if (!data->blocks)
 			return -ENOMEM;
 	}
@@ -412,7 +394,7 @@ static ssize_t get_digest(struct ul_fileeq *eq, struct ul_fileeq_data *data,
 	DBG_OBJ(DATA, data, ul_debug(" read digest off=%ju", (uintmax_t) off));
 
 	ul_SHA256Init(&ctx);
-	len = min((uint64_t) eq->readsiz, eq->filesiz - (uint64_t) off);
+	len = min(eq->readsiz, eq->filesiz - (uint64_t) off);
 	remain = len;
 	while (remain > 0) {
 		size_t to_read = min(remain, (uint64_t) UL_FILEEQ_HASH_BUFSIZ);
@@ -613,9 +595,7 @@ int main(int argc, char *argv[])
 	if (file_c)
 		ul_fileeq_data_set_file(&c, file_c);
 
-	/*                           st_size,      readsiz,   memsiz */
-	if (!ul_fileeq_set_size(&eq, st_a.st_size, 1024*1024, 4*1024))
-		err(EXIT_FAILURE, "failed to set sizes");
+	ul_fileeq_set_size(&eq, st_a.st_size, 1024 * 1024, 4 * 1024);
 
 	rc = ul_fileeq(&eq, &a, &b);
 

@@ -1131,13 +1131,8 @@ static void visitor(const void *nodep, const VISIT which, const int depth)
 	 * in the bucket caches block digests at the same offset boundaries and
 	 * allocates its digest array for the same blocksmax.
 	 */
-	if (!ul_fileeq_set_size(&fileeq, begin->st.st_size,
-				opts.io_size, opts.cache_size / nnodes)) {
-		jlog(VERBOSE2,
-		     printf(_("Skipped (memory constraints) %s"),
-			    begin->links->path));
-		goto cleanup;
-	}
+	ul_fileeq_set_size(&fileeq, begin->st.st_size, opts.io_size,
+			   opts.cache_size / nnodes);
 
 	for (; master != NULL && master->next != NULL; master = master->next) {
 		int may_reflink = 0;
