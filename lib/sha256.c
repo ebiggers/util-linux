@@ -1,30 +1,13 @@
 /*
  * No copyright is claimed.  This code is in the public domain; do with
  * it what you wish.
- *
- * public domain sha256 crypt implementation
- *
- * original sha crypt design: http://people.redhat.com/drepper/SHA-crypt.txt
- * in this implementation at least 32bit int is assumed,
- * key length is limited, the $5$ prefix is mandatory, '\n' and ':' is rejected
- * in the salt and rounds= setting must contain a valid iteration count,
- * on error "*" is returned.
  */
-#include <ctype.h>
-#include <stdlib.h>
-#include <stdio.h>
 #include <string.h>
 #include <stdint.h>
 
 #include "sha256.h"
 
 /* public domain sha256 implementation based on fips180-3 */
-
-struct sha256 {
-	uint64_t len;    /* processed message length */
-	uint32_t h[8];   /* hash state */
-	uint8_t buf[64]; /* message block buffer */
-};
 
 static uint32_t ror(uint32_t n, int k) { return (n >> k) | (n << (32-k)); }
 #define Ch(x,y,z)  (z ^ (x & (y ^ z)))
@@ -45,7 +28,7 @@ static const uint32_t K[64] = {
 0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2
 };
 
-static void processblock(struct sha256 *s, const uint8_t *buf)
+static void processblock(UL_SHA256_CTX *s, const uint8_t *buf)
 {
 	uint32_t W[64], t1, t2, a, b, c, d, e, f, g, h;
 	int i;
@@ -88,7 +71,7 @@ static void processblock(struct sha256 *s, const uint8_t *buf)
 	s->h[7] += h;
 }
 
-static void pad(struct sha256 *s)
+static void pad(UL_SHA256_CTX *s)
 {
 	unsigned r = s->len % 64;
 
@@ -111,7 +94,7 @@ static void pad(struct sha256 *s)
 	processblock(s, s->buf);
 }
 
-static void sha256_init(struct sha256 *s)
+void ul_SHA256Init(UL_SHA256_CTX *s)
 {
 	s->len = 0;
 	s->h[0] = 0x6a09e667;
@@ -124,7 +107,7 @@ static void sha256_init(struct sha256 *s)
 	s->h[7] = 0x5be0cd19;
 }
 
-static void sha256_sum(struct sha256 *s, uint8_t *md)
+void ul_SHA256Final(unsigned char md[UL_SHA256LENGTH], UL_SHA256_CTX *s)
 {
 	int i;
 
@@ -137,10 +120,13 @@ static void sha256_sum(struct sha256 *s, uint8_t *md)
 	}
 }
 
-static void sha256_update(struct sha256 *s, const void *m, unsigned long len)
+void ul_SHA256Update(UL_SHA256_CTX *s, const void *m, size_t len)
 {
 	const uint8_t *p = m;
 	unsigned r = s->len % 64;
+
+	if (!len)
+		return;
 
 	s->len += len;
 	if (r) {
@@ -160,8 +146,9 @@ static void sha256_update(struct sha256 *s, const void *m, unsigned long len)
 
 void ul_SHA256(unsigned char hash_out[UL_SHA256LENGTH], const unsigned char *str, size_t len)
 {
-	struct sha256 state = {};
-	sha256_init(&state);
-	sha256_update(&state, str, len);
-	sha256_sum(&state, hash_out);
+	UL_SHA256_CTX state;
+
+	ul_SHA256Init(&state);
+	ul_SHA256Update(&state, str, len);
+	ul_SHA256Final(hash_out, &state);
 }
