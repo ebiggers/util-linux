@@ -1495,7 +1495,6 @@ static void sighandler(int i)
 int main(int argc, char *argv[])
 {
 	struct sigaction sa;
-	int rc;
 	int ftw_flags;
 
 	sa.sa_handler = sighandler;
@@ -1520,15 +1519,14 @@ int main(int argc, char *argv[])
 
 	gettime_monotonic(&stats.start_time);
 
-	rc = ul_fileeq_init(&fileeq, opts.method);
-	if (rc != 0 && strcmp(opts.method, "memcmp") != 0) {
-		jlog(INFO, printf(_("cannot initialize %s method, use 'memcmp' fallback"),
-					opts.method));
-		opts.method = "memcmp";
-		rc = ul_fileeq_init(&fileeq, opts.method);
+	if (ul_fileeq_init(&fileeq, opts.method) != 0) {
+		warnx(_("unsupported method '%s', using 'sha256' instead"),
+		      opts.method);
+		opts.method = "sha256";
+		if (ul_fileeq_init(&fileeq, opts.method) != 0)
+			errx(EXIT_FAILURE,
+			     _("failed to initialize files comparer"));
 	}
-	if (rc < 0)
-		err(EXIT_FAILURE, _("failed to initialize files comparer"));
 
 	/* default I/O size */
 	if (!opts.io_size) {

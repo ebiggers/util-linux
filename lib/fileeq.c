@@ -580,13 +580,8 @@ int main(int argc, char *argv[])
 		errx(EXIT_FAILURE, "size of the files does not match");
 
 
-	rc = ul_fileeq_init(&eq, method);
-	if (rc != 0 && strcmp(method, "memcmp") != 0) {
-		method = "memcmp";
-		rc = ul_fileeq_init(&eq, method);
-	}
-	if (rc < 0)
-		err(EXIT_FAILURE, "failed to initialize files comparior");
+	if (ul_fileeq_init(&eq, method) != 0)
+		errx(EXIT_FAILURE, "unsupported method: %s", method);
 
 	ul_fileeq_data_set_file(&a, file_a);
 	ul_fileeq_data_set_file(&b, file_b);

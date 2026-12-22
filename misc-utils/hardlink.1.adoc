@@ -140,7 +140,8 @@ Only try to link files with the same extended attributes.
 
 *-y*, *--method* _name_::
 Set the file content comparison method. The currently supported methods are
-*sha256* and *memcmp*. The default is *sha256*.
+*sha256* and *memcmp*. The default is *sha256*. Unsupported method names
+print a warning and fall back to *sha256*.
 
 *-z*, *--zero*::
 Separate lines with a NUL byte instead of a newline (for *-l*).
