@@ -287,12 +287,33 @@ static int get_fd(struct ul_fileeq *eq, struct ul_fileeq_data *data, off_t *off)
 	return data->fd;
 }
 
+/*
+ * Called when the expected number of bytes has been read from the file.
+ * Verify that the file really ends here, i.e. that it has not grown since its
+ * size was determined.  If so, mark it as fully read.
+ */
+static int mark_eof(struct ul_fileeq *eq, struct ul_fileeq_data *data)
+{
+	struct stat st;
+	int rc = 0;
+
+	if (fstat(data->fd, &st) != 0)
+		rc = -errno;
+	else if ((uint64_t) st.st_size != eq->filesiz)
+		rc = -EIO;
+	else
+		data->is_eof = 1;
+
+	ul_fileeq_data_close_file(data);
+	return rc;
+}
+
 static void memcmp_reset(struct ul_fileeq *eq, struct ul_fileeq_data *data)
 {
 	/* only intro[] is cached */
 	if (data->nblocks)
 		data->nblocks = 1;
-	data->is_eof = 0;
+	data->is_eof = data->nblocks && eq->filesiz <= sizeof(data->intro);
 	/* reset file position; on failure, get_fd() reopens the file */
 	if (data->fd >= 0 && lseek(data->fd, get_cached_offset(eq, data), SEEK_SET) < 0)
 		ul_fileeq_data_close_file(data);
@@ -304,6 +325,7 @@ static ssize_t read_block(struct ul_fileeq *eq, struct ul_fileeq_data *data,
 	int fd;
 	off_t off = 0;
 	ssize_t rsz;
+	size_t len;
 
 	if (data->is_eof)
 		return 0;
@@ -321,18 +343,19 @@ static ssize_t read_block(struct ul_fileeq *eq, struct ul_fileeq_data *data,
 	if (!*block)
 		return -ENOMEM;
 
-	rsz = ul_read_all(data->fd, (char *) *block, eq->readsiz);
-	if (rsz < 0) {
-		DBG_OBJ(DATA, data, ul_debug("  read failed"));
-		return rsz;
-	}
-	off += rsz;
-	data->nblocks++;
-
-	if (rsz == 0 || (uint64_t) off >= eq->filesiz) {
-		data->is_eof = 1;
+	len = min((uint64_t) eq->readsiz, eq->filesiz - (uint64_t) off);
+	rsz = ul_read_all(fd, (char *) *block, len);
+	if (rsz != (ssize_t) len) {
 		ul_fileeq_data_close_file(data);
+		return -EIO;
 	}
+	if ((uint64_t) off + len == eq->filesiz) {
+		int rc = mark_eof(eq, data);
+
+		if (rc < 0)
+			return rc;
+	}
+	data->nblocks++;
 
 	DBG_OBJ(DATA, data, ul_debug("  read sz=%zd", rsz));
 	return rsz;
@@ -343,7 +366,7 @@ static ssize_t get_digest(struct ul_fileeq *eq, struct ul_fileeq_data *data,
 {
 	UL_SHA256_CTX ctx;
 	off_t off = 0;
-	size_t remain;
+	uint64_t remain, len;
 	int fd;
 
 	/* return already cached if available */
@@ -389,9 +412,10 @@ static ssize_t get_digest(struct ul_fileeq *eq, struct ul_fileeq_data *data,
 	DBG_OBJ(DATA, data, ul_debug(" read digest off=%ju", (uintmax_t) off));
 
 	ul_SHA256Init(&ctx);
-	remain = eq->readsiz;
+	len = min((uint64_t) eq->readsiz, eq->filesiz - (uint64_t) off);
+	remain = len;
 	while (remain > 0) {
-		size_t to_read = min(remain, (size_t) UL_FILEEQ_HASH_BUFSIZ);
+		size_t to_read = min(remain, (uint64_t) UL_FILEEQ_HASH_BUFSIZ);
 		ssize_t rsz;
 
 		rsz = read(fd, eq->buf_hash, to_read);
@@ -399,51 +423,62 @@ static ssize_t get_digest(struct ul_fileeq *eq, struct ul_fileeq_data *data,
 			if (errno == EINTR)
 				continue;
 			rsz = -errno;
-			/* The file position no longer matches the cache. */
 			ul_fileeq_data_close_file(data);
 			return rsz;
 		}
-		if (rsz == 0)
-			break;
+		if (rsz == 0) {
+			/* Never cache a digest of an incomplete block. */
+			ul_fileeq_data_close_file(data);
+			return -EIO;
+		}
 
 		ul_SHA256Update(&ctx, eq->buf_hash, (size_t) rsz);
 		remain -= (size_t) rsz;
 	}
-	off += eq->readsiz - remain;
 
-	/* finalize block digest (note 1st block is data->intro) */
+	if ((uint64_t) off + len == eq->filesiz) {
+		int rc = mark_eof(eq, data);
+
+		if (rc < 0)
+			return rc;
+	}
+
+	/* finalize block digest */
 	*block = data->blocks + (n * UL_SHA256LENGTH);
 	ul_SHA256Final(*block, &ctx);
-
 	data->nblocks++;
-	if ((uint64_t) off >= eq->filesiz) {
-		data->is_eof = 1;
-		ul_fileeq_data_close_file(data);
-	}
-	DBG_OBJ(DATA, data, ul_debug("  hashed %zuB -> %dB digest",
-				     eq->readsiz - remain, UL_SHA256LENGTH));
+
+	DBG_OBJ(DATA, data, ul_debug("  hashed %" PRIu64 "B -> %dB digest",
+				     len, UL_SHA256LENGTH));
 	return UL_SHA256LENGTH;
 }
 
 static ssize_t get_intro(struct ul_fileeq *eq, struct ul_fileeq_data *data,
 				unsigned char **block)
 {
+	size_t len = min(eq->filesiz, (uint64_t) sizeof(data->intro));
+
 	if (data->nblocks == 0) {
 		int fd = get_fd(eq, data, NULL);
-		ssize_t rsz;
 
 		if (fd < 0)
-			return -1;
-		rsz = ul_read_all(fd, (char *) data->intro, sizeof(data->intro));
-		DBG_OBJ(DATA, data, ul_debug(" read %zd bytes [%zu wanted] intro", rsz, sizeof(data->intro)));
-		if (rsz < 0)
-			return -1;
+			return fd;
+		if (ul_read_all(fd, (char *) data->intro, len) != (ssize_t) len) {
+			ul_fileeq_data_close_file(data);
+			return -EIO;
+		}
+		if (len == eq->filesiz) {
+			int rc = mark_eof(eq, data);
+
+			if (rc < 0)
+				return rc;
+		}
 		data->nblocks = 1;
 	}
 
 	DBG_OBJ(DATA, data, ul_debug(" return intro"));
 	*block = data->intro;
-	return sizeof(data->intro);
+	return len;
 }
 
 static ssize_t get_cmp_data(struct ul_fileeq *eq, struct ul_fileeq_data *data,
@@ -502,9 +537,6 @@ int ul_fileeq(struct ul_fileeq *eq,
 	} while (cmp == 0);
 
 	if (cmp == 0) {
-		if (!a->is_eof || !b->is_eof)
-			goto done; /* filesize changed? */
-
 		DBG_OBJ(EQ, eq, ul_debug("<-- MATCH"));
 		return 1;
 	}
