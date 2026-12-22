@@ -272,7 +272,12 @@ static int get_fd(struct ul_fileeq *eq, struct ul_fileeq_data *data, off_t *off)
 #endif
 		if (o) {
 			DBG_OBJ(DATA, data, ul_debug("lseek off=%ju", (uintmax_t) o));
-			lseek(data->fd, o, SEEK_SET);
+			if (lseek(data->fd, o, SEEK_SET) < 0) {
+				int rc = -errno;
+
+				ul_fileeq_data_close_file(data);
+				return rc;
+			}
 		}
 	}
 
@@ -287,10 +292,10 @@ static void memcmp_reset(struct ul_fileeq *eq, struct ul_fileeq_data *data)
 	/* only intro[] is cached */
 	if (data->nblocks)
 		data->nblocks = 1;
-	/* reset file position */
-	if (data->fd >= 0)
-		lseek(data->fd, get_cached_offset(eq, data), SEEK_SET);
 	data->is_eof = 0;
+	/* reset file position; on failure, get_fd() reopens the file */
+	if (data->fd >= 0 && lseek(data->fd, get_cached_offset(eq, data), SEEK_SET) < 0)
+		ul_fileeq_data_close_file(data);
 }
 
 static ssize_t read_block(struct ul_fileeq *eq, struct ul_fileeq_data *data,
