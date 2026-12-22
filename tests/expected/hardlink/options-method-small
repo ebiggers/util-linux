@@ -1,0 +1,10 @@
+Method:                   sha256
+small-a1 links: 2
+small-a2 links: 2
+small-b links: 1
+small: same
+Method:                   memcmp
+small-a1 links: 2
+small-a2 links: 2
+small-b links: 1
+small: same

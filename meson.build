@@ -4204,6 +4204,17 @@ if not is_disabler(exe)
 endif
 
 exe = executable(
+  'test_fileeq',
+  fileeq_c,
+  c_args : ['-DTEST_PROGRAM_FILEEQ'],
+  include_directories : dir_include,
+  link_with : lib_common,
+  build_by_default: program_tests)
+if not is_disabler(exe)
+  exes += exe
+endif
+
+exe = executable(
   'test_fileutils',
   'lib/fileutils.c',
   c_args : ['-DTEST_PROGRAM_FILEUTILS'],

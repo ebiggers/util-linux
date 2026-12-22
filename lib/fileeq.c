@@ -198,6 +198,7 @@ void ul_fileeq_set_size(struct ul_fileeq *eq, int64_t st_size,
 		eq->readsiz = min(eq->readsiz, len);
 	eq->blocksmax = len ? 1 + (len - 1) / eq->readsiz : 0;
 
+	/* tests/ts/hardlink/options matches this debug message */
 	DBG_OBJ(EQ, eq, ul_debug("set sizes: filesiz=%" PRIu64 ", blocksmax=%" PRIu64 ", readsiz=%" PRIu64,
 				eq->filesiz, eq->blocksmax, eq->readsiz));
 
@@ -315,6 +316,7 @@ static ssize_t read_block(struct ul_fileeq *eq, struct ul_fileeq_data *data,
 	if (fd < 0)
 		return fd;
 
+	/* tests/ts/hardlink/options matches this debug message */
 	DBG_OBJ(DATA, data, ul_debug(" read block off=%ju", (uintmax_t) off));
 
 	*block = get_buffer(eq);
@@ -391,6 +393,7 @@ static ssize_t get_digest(struct ul_fileeq *eq, struct ul_fileeq_data *data,
 	if (fd < 0)
 		return fd;
 
+	/* tests/ts/hardlink/options matches this debug message */
 	DBG_OBJ(DATA, data, ul_debug(" read digest off=%ju", (uintmax_t) off));
 
 	ul_SHA256Init(&ctx);
@@ -530,12 +533,64 @@ done:
 #ifdef TEST_PROGRAM_FILEEQ
 # include <getopt.h>
 
+static int self_test(const char *path)
+{
+	struct ul_fileeq eq;
+	struct ul_fileeq_data a, b;
+	struct stat st;
+	size_t i;
+
+	if (stat(path, &st) < 0)
+		err(EXIT_FAILURE, "%s", path);
+	if (ul_fileeq_init(&eq, "sha256") < 0)
+		errx(EXIT_FAILURE, "cannot initialize sha256");
+
+	/* Exercise large offsets without reading a multi-gigabyte file. */
+	if (sizeof(off_t) >= 8) {
+		const uint64_t gib = UINT64_C(1) << 30;
+
+		ul_fileeq_set_size(&eq, 5 * gib, 1024 * 1024, 1024 * 1024);
+		ul_fileeq_data_init(&a);
+		a.nblocks = 1 + 4096; /* intro and 4096 cached digests */
+		if ((uint64_t) get_cached_offset(&eq, &a) != 4 * gib + sizeof(a.intro))
+			errx(EXIT_FAILURE, "incorrect cached offset");
+
+		ul_fileeq_set_size(&eq, 5 * gib, 1024 * 1024, UL_SHA256LENGTH);
+		if (eq.blocksmax != 1 || eq.readsiz != 5 * gib - sizeof(a.intro))
+			errx(EXIT_FAILURE, "incorrect block size");
+	}
+	ul_fileeq_deinit(&eq);
+
+	/* Simulate a file growing or shrinking between stat() and the reads. */
+	for (i = 0; i < ARRAY_SIZE(ul_eq_methods); i++) {
+		const char *method = ul_eq_methods[i].name;
+		int extra;
+
+		if (ul_fileeq_init(&eq, method) < 0)
+			errx(EXIT_FAILURE, "cannot initialize %s", method);
+		for (extra = -1; extra <= 1; extra++) {
+			ul_fileeq_set_size(&eq, st.st_size + extra, 64, 1024);
+			ul_fileeq_data_set_file(&a, path);
+			ul_fileeq_data_set_file(&b, path);
+			if (ul_fileeq(&eq, &a, &b) != (extra == 0))
+				errx(EXIT_FAILURE, "%s: incorrect result for %s (extra=%d)",
+				     method, path, extra);
+			ul_fileeq_data_deinit(&a);
+			ul_fileeq_data_deinit(&b);
+		}
+		ul_fileeq_deinit(&eq);
+	}
+	puts("OK");
+	return EXIT_SUCCESS;
+}
+
 int main(int argc, char *argv[])
 {
 	struct ul_fileeq eq;
 	struct ul_fileeq_data a, b, c;
 	const char *method = "sha256";
 	static const struct option longopts[] = {
+		{ "self-test", required_argument, NULL, 's' },
 		{ "method", required_argument, NULL, 'm' },
 		{ "help", no_argument, NULL, 'h' },
 		{ NULL, 0, NULL, 0 }
@@ -546,11 +601,14 @@ int main(int argc, char *argv[])
 
 	while ((ch = getopt_long(argc, argv, "m:", longopts, NULL)) != -1) {
 		switch (ch) {
+		case 's':
+			return self_test(optarg);
 		case 'm':
 			method = optarg;
 			break;
 		case 'h':
 			printf("usage: %s [options] <file> <file>\n"
+				"     --self-test <file>             test offsets and file size changes\n"
 				" -m, --method <memcmp|sha256>       compare method\n",
 				program_invocation_short_name);
 			return EXIT_FAILURE;
@@ -610,6 +668,6 @@ int main(int argc, char *argv[])
 		ul_fileeq_data_deinit(&c);
 
 	ul_fileeq_deinit(&eq);
-	return EXIT_FAILURE;
+	return EXIT_SUCCESS;
 }
 #endif /* TEST_PROGRAM_FILEEQ */
